@@ -1,10 +1,12 @@
-// Draw the Cutest Puppy — entry program.
-// Draws an ORIGINAL cute cartoon golden-retriever puppy, "Pip", entirely in
-// code and writes one PNG to /output/entry.png. No network, no external
-// files, no copied art. Architecture: the picture is described as a list of
-// shape operations (a tiny scene graph) which a small rasteriser executes;
-// the PNG writer is a minimal hand-rolled encoder (zlib + CRC32).
-// Node 22, zero dependencies.
+// Draw the Cutest Puppy — v2 entry program (Pip waves hello).
+// An ORIGINAL cartoon golden-retriever puppy, "Pip", drawn entirely in code
+// and written as one PNG to /output/entry.png. No network, no external
+// files, no copied art. v2 is a new pose, not a tweak of v1: Pip sits up,
+// head tilted, one ear flopped forward over his forehead, one front paw
+// raised in a wave, tongue out, on a sunny hill at golden hour.
+// Architecture: the picture is a list of shape operations (a tiny scene
+// graph) executed by a small supersampled rasteriser; the PNG writer is a
+// minimal hand-rolled encoder (zlib + CRC32). Node 22+, zero dependencies.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 
@@ -39,7 +41,7 @@ function writePng(width: number, height: number, rgb: Uint8Array): Buffer {
   header[9] = 2; // RGB
   const raw = Buffer.alloc(height * (1 + width * 3));
   for (let y = 0; y < height; y++) {
-    raw[y * (1 + width * 3)] = 0; // no filter
+    raw[y * (1 + width * 3)] = 0;
     raw.set(rgb.subarray(y * width * 3, (y + 1) * width * 3), y * (1 + width * 3) + 1);
   }
   return Buffer.concat([
@@ -128,55 +130,65 @@ class Raster {
 
   private polyOp(o: Extract<Op, { kind: "poly" }>): void {
     const s = this.ss;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const [x, y] of o.pts) {
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+    }
+    const x0 = Math.max(0, Math.floor(minX * s));
+    const x1 = Math.min(this.bw - 1, Math.ceil(maxX * s));
+    const y0 = Math.max(0, Math.floor(minY * s));
+    const y1 = Math.min(this.h * s - 1, Math.ceil(maxY * s));
     const pts = o.pts;
-    const ys = pts.map((p) => p[1]);
-    const y0 = Math.max(0, Math.floor(Math.min(...ys) * s));
-    const y1 = Math.min(this.h * s - 1, Math.ceil(Math.max(...ys) * s));
     for (let y = y0; y <= y1; y++) {
-      const yy = (y + 0.5) / s;
-      const xs: number[] = [];
-      for (let i = 0; i < pts.length; i++) {
-        const [x1, y1p] = pts[i];
-        const [x2, y2p] = pts[(i + 1) % pts.length];
-        if ((y1p <= yy && y2p > yy) || (y2p <= yy && y1p > yy)) {
-          xs.push(x1 + ((yy - y1p) / (y2p - y1p)) * (x2 - x1));
+      for (let x = x0; x <= x1; x++) {
+        const px = (x + 0.5) / s;
+        const py = (y + 0.5) / s;
+        let inside = false;
+        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+          const [xi, yi] = pts[i];
+          const [xj, yj] = pts[j];
+          if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) inside = !inside;
         }
-      }
-      xs.sort((a, b) => a - b);
-      for (let k = 0; k + 1 < xs.length; k += 2) {
-        const xa = Math.max(0, Math.floor(xs[k] * s));
-        const xb = Math.min(this.bw - 1, Math.ceil(xs[k + 1] * s));
-        for (let x = xa; x <= xb; x++) this.blend(x, y, o.c, o.a);
+        if (inside) this.blend(x, y, o.c, o.a);
       }
     }
   }
 
   private lineOp(o: Extract<Op, { kind: "line" }>): void {
-    const len = Math.hypot(o.x2 - o.x1, o.y2 - o.y1);
-    const steps = Math.max(1, Math.ceil(len * this.ss));
+    const s = this.ss;
+    const dx = o.x2 - o.x1;
+    const dy = o.y2 - o.y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const steps = Math.ceil(len * s);
+    const r = (o.w / 2) * s;
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
-      this.discOp({
-        kind: "disc",
-        cx: o.x1 + (o.x2 - o.x1) * t,
-        cy: o.y1 + (o.y2 - o.y1) * t,
-        r: o.w / 2,
-        c: o.c,
-        a: o.a,
-      });
+      const cx = (o.x1 + dx * t) * s;
+      const cy = (o.y1 + dy * t) * s;
+      const x0 = Math.max(0, Math.floor(cx - r));
+      const x1 = Math.min(this.bw - 1, Math.ceil(cx + r));
+      const y0 = Math.max(0, Math.floor(cy - r));
+      const y1 = Math.min(this.h * s - 1, Math.ceil(cy + r));
+      for (let y = y0; y <= y1; y++)
+        for (let x = x0; x <= x1; x++) {
+          const ddx = x + 0.5 - cx;
+          const ddy = y + 0.5 - cy;
+          if (ddx * ddx + ddy * ddy <= r * r) this.blend(x, y, o.c, o.a);
+        }
     }
   }
 
   private arcOp(o: Extract<Op, { kind: "arc" }>): void {
-    let px = o.cx + o.r * Math.cos(o.a0);
-    let py = o.cy + o.r * Math.sin(o.a0);
-    for (let i = 1; i <= 48; i++) {
-      const a = o.a0 + ((o.a1 - o.a0) * i) / 48;
-      const x = o.cx + o.r * Math.cos(a);
-      const y = o.cy + o.r * Math.sin(a);
+    const steps = Math.max(8, Math.ceil(Math.abs(o.a1 - o.a0) * o.r));
+    let px = o.cx + Math.cos(o.a0) * o.r;
+    let py = o.cy + Math.sin(o.a0) * o.r;
+    for (let i = 1; i <= steps; i++) {
+      const a = o.a0 + ((o.a1 - o.a0) * i) / steps;
+      const x = o.cx + Math.cos(a) * o.r;
+      const y = o.cy + Math.sin(a) * o.r;
       this.lineOp({ kind: "line", x1: px, y1: py, x2: x, y2: y, w: o.w, c: o.c, a: o.a });
-      px = x;
-      py = y;
+      px = x; py = y;
     }
   }
 
@@ -190,15 +202,12 @@ class Raster {
     }
   }
 
-  /** Box-downsample the supersampled buffer to the final image. */
   toRgb(): Uint8Array {
     const out = new Uint8Array(this.w * this.h * 3);
     const n = this.ss * this.ss;
     for (let y = 0; y < this.h; y++)
       for (let x = 0; x < this.w; x++) {
-        let r = 0;
-        let g = 0;
-        let b = 0;
+        let r = 0, g = 0, b = 0;
         for (let sy = 0; sy < this.ss; sy++)
           for (let sx = 0; sx < this.ss; sx++) {
             const i = ((y * this.ss + sy) * this.bw + x * this.ss + sx) * 3;
@@ -215,28 +224,66 @@ class Raster {
   }
 }
 
+// Rotate one op around a pivot (used to tilt Pip's whole head as a group).
+function rotPt(x: number, y: number, px: number, py: number, cos: number, sin: number): [number, number] {
+  const dx = x - px;
+  const dy = y - py;
+  return [px + dx * cos - dy * sin, py + dx * sin + dy * cos];
+}
+function rotateOps(ops: Op[], px: number, py: number, deg: number): Op[] {
+  const a = (deg * Math.PI) / 180;
+  const cos = Math.cos(a);
+  const sin = Math.sin(a);
+  return ops.map((o): Op => {
+    if (o.kind === "disc") {
+      const [cx, cy] = rotPt(o.cx, o.cy, px, py, cos, sin);
+      return { ...o, cx, cy };
+    }
+    if (o.kind === "ellipse") {
+      const [cx, cy] = rotPt(o.cx, o.cy, px, py, cos, sin);
+      return { ...o, cx, cy };
+    }
+    if (o.kind === "poly") {
+      return { ...o, pts: o.pts.map(([x, y]) => rotPt(x, y, px, py, cos, sin)) };
+    }
+    if (o.kind === "line") {
+      const [x1, y1] = rotPt(o.x1, o.y1, px, py, cos, sin);
+      const [x2, y2] = rotPt(o.x2, o.y2, px, py, cos, sin);
+      return { ...o, x1, y1, x2, y2 };
+    }
+    const [cx, cy] = rotPt(o.cx, o.cy, px, py, cos, sin);
+    return { ...o, cx, cy, a0: o.a0 + a, a1: o.a1 + a };
+  });
+}
+
 // ============================================================ palette ====
 const PAL = {
-  gold: [244, 178, 94] as RGB, // main golden fur
-  goldDark: [214, 141, 58] as RGB, // floppy ears, shading
-  goldDeep: [190, 118, 42] as RGB,
-  cream: [255, 240, 214] as RGB, // muzzle, chest, paws
-  pink: [255, 150, 172] as RGB,
-  pinkSoft: [255, 186, 200] as RGB,
-  tongue: [255, 128, 150] as RGB,
-  tongueDark: [240, 96, 122] as RGB,
-  brown: [96, 58, 32] as RGB, // eyes, outlines
-  nose: [72, 40, 26] as RGB,
-  red: [224, 74, 74] as RGB, // collar, ball
-  redDark: [196, 52, 52] as RGB,
-  goldTag: [246, 198, 70] as RGB,
+  gold: [245, 182, 96] as RGB, // main golden fur
+  goldLight: [252, 205, 140] as RGB, // lit fur, forehead
+  goldDark: [212, 138, 54] as RGB, // ears, shading
+  goldDeep: [186, 112, 38] as RGB, // inner ear
+  cream: [255, 242, 216] as RGB, // muzzle, chest, paws
+  pink: [255, 148, 172] as RGB,
+  pinkSoft: [255, 188, 202] as RGB,
+  pinkDeep: [244, 110, 140] as RGB,
+  tongue: [255, 128, 152] as RGB,
+  tongueDark: [238, 94, 120] as RGB,
+  brown: [94, 56, 30] as RGB, // eyes, outlines
+  nose: [66, 36, 24] as RGB,
+  red: [226, 76, 76] as RGB, // collar, ball
+  redDark: [194, 52, 52] as RGB,
+  goldTag: [248, 200, 72] as RGB,
   white: [255, 255, 255] as RGB,
-  skyTop: [186, 226, 244] as RGB,
+  skyTop: [255, 196, 130] as RGB, // golden-hour peach
+  skyMid: [255, 222, 168] as RGB,
   skyBot: [255, 244, 214] as RGB,
-  grass: [158, 214, 130] as RGB,
-  grassDark: [122, 190, 98] as RGB,
-  daisy: [255, 255, 255] as RGB,
+  grass: [150, 210, 124] as RGB,
+  grassDark: [116, 186, 94] as RGB,
+  grassLight: [178, 226, 150] as RGB,
   daisyCore: [250, 204, 72] as RGB,
+  lilac: [196, 164, 232] as RGB, // butterfly wing
+  lilacDeep: [158, 118, 208] as RGB,
+  shadow: [90, 60, 30] as RGB,
 };
 
 // ===================================================== scene helpers ====
@@ -244,21 +291,12 @@ function heartOps(cx: number, cy: number, s: number, c: RGB, a: number): Op[] {
   return [
     { kind: "disc", cx: cx - s * 0.45, cy: cy - s * 0.25, r: s * 0.52, c, a },
     { kind: "disc", cx: cx + s * 0.45, cy: cy - s * 0.25, r: s * 0.52, c, a },
-    {
-      kind: "poly",
-      pts: [
-        [cx - s * 0.95, cy - s * 0.05],
-        [cx + s * 0.95, cy - s * 0.05],
-        [cx, cy + s],
-      ],
-      c,
-      a,
-    },
+    { kind: "poly", pts: [[cx - s * 0.95, cy - s * 0.05], [cx + s * 0.95, cy - s * 0.05], [cx, cy + s]], c, a },
   ];
 }
 
-// A thick rounded polygon: fill + fat strokes along the edges + discs at
-// the vertices, so corners come out soft instead of spiky.
+// A thick rounded polygon: fill + fat strokes along edges + discs at the
+// vertices, so corners come out soft instead of spiky.
 function softPoly(ops: Op[], pts: [number, number][], c: RGB, w: number): void {
   ops.push({ kind: "poly", pts, c, a: 1 });
   for (let i = 0; i < pts.length; i++) {
@@ -269,18 +307,35 @@ function softPoly(ops: Op[], pts: [number, number][], c: RGB, w: number): void {
   }
 }
 
+// Small fur tuft: three soft spikes fanning from a base point.
+function tuftOps(bx: number, by: number, dir: number, len: number, c: RGB): Op[] {
+  const ops: Op[] = [];
+  for (const spread of [-0.5, 0, 0.5]) {
+    const a = dir + spread;
+    ops.push({
+      kind: "line",
+      x1: bx, y1: by,
+      x2: bx + Math.cos(a) * len, y2: by + Math.sin(a) * len,
+      w: 9, c, a: 1,
+    });
+  }
+  return ops;
+}
+
 function eyeOps(cx: number, cy: number, r: number): Op[] {
   return [
     { kind: "disc", cx, cy, r, c: PAL.white, a: 1 },
-    { kind: "disc", cx, cy, r: r * 0.84, c: PAL.brown, a: 1 },
-    { kind: "disc", cx, cy: cy + r * 0.08, r: r * 0.5, c: [40, 20, 12], a: 1 },
+    // Warm hazel iris ring, then dark pupil.
+    { kind: "disc", cx, cy, r: r * 0.86, c: [146, 90, 40], a: 1 },
+    { kind: "disc", cx, cy, r: r * 0.72, c: PAL.brown, a: 1 },
+    { kind: "disc", cx, cy: cy + r * 0.1, r: r * 0.52, c: [38, 20, 12], a: 1 },
     // Big glossy highlights: the sparkle that sells the "aww".
-    { kind: "disc", cx: cx - r * 0.3, cy: cy - r * 0.32, r: r * 0.3, c: PAL.white, a: 1 },
-    { kind: "disc", cx: cx + r * 0.34, cy: cy + r * 0.36, r: r * 0.13, c: PAL.white, a: 0.95 },
+    { kind: "disc", cx: cx - r * 0.32, cy: cy - r * 0.34, r: r * 0.32, c: PAL.white, a: 1 },
+    { kind: "disc", cx: cx + r * 0.36, cy: cy + r * 0.38, r: r * 0.14, c: PAL.white, a: 0.95 },
     // Lashes fanning off the top.
-    { kind: "line", x1: cx - r * 0.7, y1: cy - r * 0.8, x2: cx - r * 1.02, y2: cy - r * 1.06, w: 5, c: PAL.brown, a: 1 },
-    { kind: "line", x1: cx - r * 0.2, y1: cy - r * 0.96, x2: cx - r * 0.3, y2: cy - r * 1.24, w: 5, c: PAL.brown, a: 1 },
-    { kind: "line", x1: cx + r * 0.35, y1: cy - r * 0.92, x2: cx + r * 0.48, y2: cy - r * 1.2, w: 5, c: PAL.brown, a: 1 },
+    { kind: "line", x1: cx - r * 0.72, y1: cy - r * 0.78, x2: cx - r * 1.04, y2: cy - r * 1.06, w: 5, c: PAL.brown, a: 1 },
+    { kind: "line", x1: cx - r * 0.2, y1: cy - r * 0.96, x2: cx - r * 0.32, y2: cy - r * 1.26, w: 5, c: PAL.brown, a: 1 },
+    { kind: "line", x1: cx + r * 0.36, y1: cy - r * 0.9, x2: cx + r * 0.5, y2: cy - r * 1.2, w: 5, c: PAL.brown, a: 1 },
   ];
 }
 
@@ -300,13 +355,9 @@ function captionOps(text: string, cx: number, top: number, size: number, c: RGB)
     for (const [x1, y1, x2, y2] of GLYPHS[ch] ?? []) {
       ops.push({
         kind: "line",
-        x1: x + (x1 / 5) * gw,
-        y1: top + (y1 / 7) * gh,
-        x2: x + (x2 / 5) * gw,
-        y2: top + (y2 / 7) * gh,
-        w: size * 0.14,
-        c,
-        a: 1,
+        x1: x + (x1 / 5) * gw, y1: top + (y1 / 7) * gh,
+        x2: x + (x2 / 5) * gw, y2: top + (y2 / 7) * gh,
+        w: size * 0.14, c, a: 1,
       });
     }
     x += gw + size * 0.3;
@@ -320,25 +371,48 @@ function daisyOps(cx: number, cy: number, r: number): Op[] {
     const a = (k / 6) * Math.PI * 2;
     ops.push({
       kind: "ellipse",
-      cx: cx + Math.cos(a) * r * 0.62,
-      cy: cy + Math.sin(a) * r * 0.62,
-      rx: r * 0.42,
-      ry: r * 0.42,
-      c: PAL.daisy,
-      a: 1,
+      cx: cx + Math.cos(a) * r * 0.62, cy: cy + Math.sin(a) * r * 0.62,
+      rx: r * 0.44, ry: r * 0.44, c: PAL.white, a: 1,
     });
   }
-  ops.push({ kind: "disc", cx, cy, r: r * 0.42, c: PAL.daisyCore, a: 1 });
+  ops.push({ kind: "disc", cx, cy, r: r * 0.44, c: PAL.daisyCore, a: 1 });
   return ops;
+}
+
+// A proper little butterfly: two-tone wings, body, antennae with dot tips.
+function butterflyOps(cx: number, cy: number, s: number): Op[] {
+  return [
+    { kind: "ellipse", cx: cx - s * 0.52, cy: cy - s * 0.3, rx: s * 0.5, ry: s * 0.42, c: PAL.lilac, a: 1 },
+    { kind: "ellipse", cx: cx + s * 0.52, cy: cy - s * 0.3, rx: s * 0.5, ry: s * 0.42, c: PAL.lilacDeep, a: 1 },
+    { kind: "ellipse", cx: cx - s * 0.42, cy: cy + s * 0.42, rx: s * 0.3, ry: s * 0.26, c: PAL.lilacDeep, a: 1 },
+    { kind: "ellipse", cx: cx + s * 0.42, cy: cy + s * 0.42, rx: s * 0.3, ry: s * 0.26, c: PAL.lilac, a: 1 },
+    { kind: "disc", cx: cx - s * 0.52, cy: cy - s * 0.3, r: s * 0.16, c: PAL.white, a: 0.85 },
+    { kind: "disc", cx: cx + s * 0.52, cy: cy - s * 0.3, r: s * 0.16, c: PAL.white, a: 0.85 },
+    { kind: "ellipse", cx, cy, rx: s * 0.12, ry: s * 0.55, c: PAL.brown, a: 1 },
+    { kind: "line", x1: cx - s * 0.06, y1: cy - s * 0.5, x2: cx - s * 0.34, y2: cy - s * 0.9, w: 3, c: PAL.brown, a: 1 },
+    { kind: "line", x1: cx + s * 0.06, y1: cy - s * 0.5, x2: cx + s * 0.34, y2: cy - s * 0.9, w: 3, c: PAL.brown, a: 1 },
+    { kind: "disc", cx: cx - s * 0.34, cy: cy - s * 0.9, r: s * 0.08, c: PAL.brown, a: 1 },
+    { kind: "disc", cx: cx + s * 0.34, cy: cy - s * 0.9, r: s * 0.08, c: PAL.brown, a: 1 },
+  ];
 }
 
 // ============================================================== scene ====
 function buildScene(): Op[] {
   const ops: Op[] = [];
 
-  // Name caption up top, with a little heart.
-  ops.push(...captionOps("PIP", 450, 36, 48, PAL.brown));
-  ops.push(...heartOps(578, 60, 12, PAL.pink, 0.9));
+  // Golden-hour bokeh in the sky, soft and out of focus.
+  for (const [x, y, r, c, a] of [
+    [140, 220, 20, PAL.white, 0.24], [780, 260, 26, PAL.white, 0.2],
+    [830, 420, 18, PAL.pinkSoft, 0.26], [80, 420, 16, PAL.white, 0.22],
+    [660, 120, 20, PAL.white, 0.24], [250, 130, 15, PAL.pinkSoft, 0.28],
+    [560, 90, 12, PAL.white, 0.3],
+  ] as [number, number, number, RGB, number][]) {
+    ops.push({ kind: "disc", cx: x, cy: y, r, c, a });
+  }
+
+  // Name caption, small, up top with a little heart.
+  ops.push(...captionOps("PIP", 450, 34, 42, PAL.brown));
+  ops.push(...heartOps(566, 54, 10, PAL.pink, 0.9));
 
   // Floating hearts and sparkles around the frame.
   for (const [x, y, s] of [
@@ -353,8 +427,108 @@ function buildScene(): Op[] {
 
   // Grass hill the puppy sits on.
   ops.push({ kind: "ellipse", cx: 450, cy: 1010, rx: 620, ry: 300, c: PAL.grass, a: 1 });
-  ops.push({ kind: "ellipse", cx: 450, cy: 1060, rx: 620, ry: 300, c: PAL.grassDark, a: 0.5 });
-  // Grass blades.
+  ops.push({ kind: "ellipse", cx: 450, cy: 1060, rx: 620, ry: 300, c: PAL.grassDark, a: 0.45 });
+  // Soft ground shadow under the puppy.
+  ops.push({ kind: "ellipse", cx: 450, cy: 868, rx: 252, ry: 30, c: PAL.shadow, a: 0.16 });
+
+  // Red ball by the puppy's left paw, with a stripe and a shine.
+  ops.push({ kind: "ellipse", cx: 172, cy: 856, rx: 46, ry: 10, c: PAL.shadow, a: 0.14 });
+  ops.push({ kind: "disc", cx: 172, cy: 812, r: 46, c: PAL.red, a: 1 });
+  ops.push({ kind: "arc", cx: 172, cy: 812, r: 46, a0: Math.PI * 1.15, a1: Math.PI * 1.85, w: 10, c: PAL.white, a: 0.95 });
+  ops.push({ kind: "disc", cx: 156, cy: 794, r: 11, c: PAL.white, a: 0.55 });
+
+  // Body: a sitting puppy, chest forward, with soft belly shading.
+  ops.push({ kind: "ellipse", cx: 450, cy: 790, rx: 215, ry: 150, c: PAL.gold, a: 1 });
+  ops.push({ kind: "ellipse", cx: 450, cy: 800, rx: 150, ry: 106, c: PAL.cream, a: 1 });
+  ops.push({ kind: "ellipse", cx: 450, cy: 872, rx: 120, ry: 52, c: PAL.goldDark, a: 0.18 });
+
+  // Left front paw resting on the grass, with toe lines.
+  ops.push({ kind: "ellipse", cx: 345, cy: 848, rx: 68, ry: 46, c: PAL.gold, a: 1 });
+  ops.push({ kind: "ellipse", cx: 345, cy: 842, rx: 48, ry: 29, c: PAL.cream, a: 1 });
+  ops.push({ kind: "line", x1: 327, y1: 822, x2: 327, y2: 862, w: 4, c: PAL.goldDark, a: 0.5 });
+  ops.push({ kind: "line", x1: 363, y1: 822, x2: 363, y2: 862, w: 4, c: PAL.goldDark, a: 0.5 });
+
+  // ---- Head group (drawn straight, then tilted -9 deg as one piece) ----
+  const head: Op[] = [];
+
+  // Left ear hangs long beside the head; right ear flops forward, its tip
+  // resting by the cheek — the asymmetry that makes the tilt read as cute.
+  softPoly(
+    head,
+    [[300, 300], [236, 326], [196, 470], [206, 640], [234, 684], [300, 650], [320, 490], [330, 360]],
+    PAL.goldDark, 46,
+  );
+  softPoly(
+    head,
+    [[292, 340], [258, 380], [232, 480], [240, 600], [262, 634], [296, 580], [308, 460], [310, 380]],
+    PAL.goldDeep, 30,
+  );
+  // Right ear flops forward, draped visibly down the head's right side
+  // outside the head silhouette, its tip resting by the cheek.
+  softPoly(
+    head,
+    [[606, 292], [684, 318], [724, 420], [712, 540], [676, 580], [646, 540], [636, 430], [612, 340]],
+    PAL.goldDark, 44,
+  );
+  softPoly(
+    head,
+    [[640, 326], [682, 364], [696, 448], [684, 528], [664, 534], [652, 440], [640, 362]],
+    PAL.goldDeep, 26,
+  );
+
+  // Head, big and round, with cheek fluff and a lit forehead.
+  head.push({ kind: "disc", cx: 450, cy: 470, r: 232, c: PAL.gold, a: 1 });
+  head.push({ kind: "disc", cx: 450, cy: 392, r: 148, c: PAL.goldLight, a: 0.45 });
+  head.push({ kind: "disc", cx: 252, cy: 556, r: 40, c: PAL.gold, a: 1 });
+  head.push({ kind: "disc", cx: 648, cy: 556, r: 40, c: PAL.gold, a: 1 });
+  // Fur tuft on the forehead.
+  head.push(...tuftOps(450, 248, -Math.PI / 2, 24, PAL.goldDark));
+
+  // Muzzle, blush, and bigger glossy eyes than v1.
+  head.push({ kind: "ellipse", cx: 450, cy: 566, rx: 122, ry: 80, c: PAL.cream, a: 1 });
+  head.push({ kind: "ellipse", cx: 295, cy: 556, rx: 34, ry: 22, c: PAL.pink, a: 0.55 });
+  head.push({ kind: "ellipse", cx: 605, cy: 556, rx: 34, ry: 22, c: PAL.pink, a: 0.55 });
+  head.push(...eyeOps(352, 442, 62));
+  head.push(...eyeOps(548, 442, 62));
+
+  // Nose: a soft rounded triangle with a shine.
+  softPoly(head, [[422, 518], [478, 518], [450, 552]], PAL.nose, 14);
+  head.push({ kind: "disc", cx: 437, cy: 528, r: 7, c: PAL.white, a: 0.55 });
+
+  // Open happy mouth with the tongue out.
+  head.push({ kind: "arc", cx: 450, cy: 548, r: 34, a0: Math.PI * 0.15, a1: Math.PI * 0.85, w: 5, c: PAL.brown, a: 1 });
+  head.push({ kind: "ellipse", cx: 450, cy: 608, rx: 48, ry: 54, c: PAL.tongue, a: 1 });
+  head.push({ kind: "ellipse", cx: 450, cy: 590, rx: 30, ry: 34, c: PAL.tongueDark, a: 0.55 });
+  head.push({ kind: "line", x1: 450, y1: 576, x2: 450, y2: 642, w: 4, c: PAL.tongueDark, a: 0.5 });
+
+  // Whiskers.
+  for (const s of [-1, 1]) {
+    head.push({ kind: "line", x1: 450 + s * 96, y1: 544, x2: 450 + s * 192, y2: 524, w: 4, c: PAL.brown, a: 0.45 });
+    head.push({ kind: "line", x1: 450 + s * 96, y1: 560, x2: 450 + s * 198, y2: 560, w: 4, c: PAL.brown, a: 0.45 });
+    head.push({ kind: "line", x1: 450 + s * 96, y1: 576, x2: 450 + s * 192, y2: 596, w: 4, c: PAL.brown, a: 0.45 });
+  }
+
+  // Red collar hugging the neck, with a gold bone tag.
+  head.push({ kind: "arc", cx: 450, cy: 560, r: 196, a0: Math.PI * 0.22, a1: Math.PI * 0.78, w: 24, c: PAL.red, a: 1 });
+  head.push({ kind: "disc", cx: 450, cy: 756, r: 26, c: PAL.goldTag, a: 1 });
+  head.push({ kind: "disc", cx: 428, cy: 756, r: 12, c: PAL.goldTag, a: 1 });
+  head.push({ kind: "disc", cx: 472, cy: 756, r: 12, c: PAL.goldTag, a: 1 });
+  head.push({ kind: "disc", cx: 428, cy: 756, r: 6, c: PAL.redDark, a: 1 });
+  head.push({ kind: "disc", cx: 472, cy: 756, r: 6, c: PAL.redDark, a: 1 });
+
+  ops.push(...rotateOps(head, 450, 460, -9));
+
+  // Raised waving paw, clear of the face, with small motion arcs.
+  ops.push({ kind: "line", x1: 588, y1: 762, x2: 700, y2: 596, w: 62, c: PAL.gold, a: 1 });
+  ops.push({ kind: "disc", cx: 714, cy: 566, r: 48, c: PAL.gold, a: 1 });
+  ops.push({ kind: "ellipse", cx: 714, cy: 560, rx: 32, ry: 28, c: PAL.cream, a: 1 });
+  ops.push({ kind: "line", x1: 698, y1: 542, x2: 698, y2: 576, w: 4, c: PAL.goldDark, a: 0.5 });
+  ops.push({ kind: "line", x1: 730, y1: 542, x2: 730, y2: 576, w: 4, c: PAL.goldDark, a: 0.5 });
+  for (const [r, a] of [[64, 0.55], [80, 0.35]] as [number, number][]) {
+    ops.push({ kind: "arc", cx: 714, cy: 566, r, a0: -Math.PI * 0.3, a1: Math.PI * 0.26, w: 5, c: PAL.pinkDeep, a });
+  }
+
+  // Grass blades and daisies in the foreground.
   for (const [x, y, h] of [
     [140, 872, 26], [180, 884, 20], [700, 878, 24], [742, 888, 18],
     [240, 890, 18], [660, 892, 20],
@@ -362,107 +536,12 @@ function buildScene(): Op[] {
     ops.push({ kind: "line", x1: x, y1: y, x2: x - 6, y2: y - h, w: 4, c: PAL.grassDark, a: 0.9 });
     ops.push({ kind: "line", x1: x + 8, y1: y, x2: x + 14, y2: y - h + 4, w: 4, c: PAL.grassDark, a: 0.9 });
   }
-  // Daisies in the grass.
   ops.push(...daisyOps(150, 845, 15));
   ops.push(...daisyOps(748, 852, 13));
   ops.push(...daisyOps(210, 878, 11));
 
-  // Red ball by the puppy's left paw.
-  ops.push({ kind: "disc", cx: 172, cy: 812, r: 44, c: PAL.red, a: 1 });
-  ops.push({ kind: "arc", cx: 172, cy: 812, r: 44, a0: Math.PI * 1.15, a1: Math.PI * 1.85, w: 10, c: PAL.white, a: 0.95 });
-  ops.push({ kind: "disc", cx: 158, cy: 796, r: 10, c: PAL.white, a: 0.55 });
-
-  // Body: a sitting puppy, chest forward.
-  ops.push({ kind: "ellipse", cx: 450, cy: 838, rx: 235, ry: 150, c: PAL.gold, a: 1 });
-  ops.push({ kind: "ellipse", cx: 450, cy: 846, rx: 165, ry: 112, c: PAL.cream, a: 1 });
-
-  // Front paws, tiny, with toe lines.
-  for (const px of [352, 548]) {
-    ops.push({ kind: "ellipse", cx: px, cy: 858, rx: 72, ry: 48, c: PAL.gold, a: 1 });
-    ops.push({ kind: "ellipse", cx: px, cy: 852, rx: 50, ry: 30, c: PAL.cream, a: 1 });
-    ops.push({ kind: "line", x1: px - 18, y1: 830, x2: px - 18, y2: 872, w: 4, c: PAL.goldDark, a: 0.55 });
-    ops.push({ kind: "line", x1: px + 18, y1: 830, x2: px + 18, y2: 872, w: 4, c: PAL.goldDark, a: 0.55 });
-  }
-
-  // Long floppy ears, draped down beside the head (behind the head disc).
-  // They hang well outside the head's silhouette so they read as floppy ears.
-  softPoly(
-    ops,
-    [[302, 308], [238, 330], [192, 470], [204, 640], [232, 682], [302, 648], [322, 490], [332, 362]],
-    PAL.goldDark,
-    46,
-  );
-  softPoly(
-    ops,
-    [[598, 308], [662, 330], [708, 470], [696, 640], [668, 682], [598, 648], [578, 490], [568, 362]],
-    PAL.goldDark,
-    46,
-  );
-  // Inner-ear shading.
-  softPoly(
-    ops,
-    [[292, 340], [258, 380], [232, 480], [240, 600], [262, 634], [296, 580], [308, 460], [310, 380]],
-    PAL.goldDeep,
-    30,
-  );
-  softPoly(
-    ops,
-    [[608, 340], [642, 380], [668, 480], [660, 600], [638, 634], [604, 580], [592, 460], [590, 380]],
-    PAL.goldDeep,
-    30,
-  );
-
-  // Head, big and round, with cheek fluff.
-  ops.push({ kind: "disc", cx: 450, cy: 470, r: 238, c: PAL.gold, a: 1 });
-  ops.push({ kind: "disc", cx: 246, cy: 560, r: 42, c: PAL.gold, a: 1 });
-  ops.push({ kind: "disc", cx: 654, cy: 560, r: 42, c: PAL.gold, a: 1 });
-  // Forehead tuft: three soft swirls.
-  for (const [x1, y1, x2, y2] of [
-    [424, 244, 412, 296], [450, 236, 450, 292], [476, 244, 488, 296],
-  ] as [number, number, number, number][]) {
-    ops.push({ kind: "line", x1, y1, x2, y2, w: 12, c: PAL.goldDark, a: 0.8 });
-  }
-
-  // Muzzle, blush, huge glossy eyes.
-  ops.push({ kind: "ellipse", cx: 450, cy: 566, rx: 122, ry: 82, c: PAL.cream, a: 1 });
-  ops.push({ kind: "ellipse", cx: 292, cy: 556, rx: 36, ry: 23, c: PAL.pink, a: 0.5 });
-  ops.push({ kind: "ellipse", cx: 608, cy: 556, rx: 36, ry: 23, c: PAL.pink, a: 0.5 });
-  ops.push(...eyeOps(356, 446, 56));
-  ops.push(...eyeOps(544, 446, 56));
-
-  // Nose: a soft dark triangle with a shine.
-  ops.push({ kind: "poly", pts: [[424, 520], [476, 520], [450, 548]], c: PAL.nose, a: 1 });
-  ops.push({ kind: "disc", cx: 438, cy: 528, r: 7, c: PAL.white, a: 0.5 });
-
-  // Open happy mouth with the tongue out.
-  ops.push({ kind: "arc", cx: 450, cy: 548, r: 30, a0: Math.PI * 0.15, a1: Math.PI * 0.85, w: 5, c: PAL.brown, a: 1 });
-  ops.push({ kind: "ellipse", cx: 450, cy: 606, rx: 46, ry: 52, c: PAL.tongue, a: 1 });
-  ops.push({ kind: "ellipse", cx: 450, cy: 588, rx: 30, ry: 34, c: PAL.tongueDark, a: 0.55 });
-  ops.push({ kind: "line", x1: 450, y1: 576, x2: 450, y2: 640, w: 4, c: PAL.tongueDark, a: 0.5 });
-
-  // Whiskers.
-  for (const s of [-1, 1]) {
-    ops.push({ kind: "line", x1: 450 + s * 96, y1: 544, x2: 450 + s * 192, y2: 524, w: 4, c: PAL.brown, a: 0.5 });
-    ops.push({ kind: "line", x1: 450 + s * 96, y1: 560, x2: 450 + s * 198, y2: 560, w: 4, c: PAL.brown, a: 0.5 });
-    ops.push({ kind: "line", x1: 450 + s * 96, y1: 576, x2: 450 + s * 192, y2: 596, w: 4, c: PAL.brown, a: 0.5 });
-  }
-
-  // Red collar hugging the neck, with a gold bone tag.
-  ops.push({ kind: "arc", cx: 450, cy: 560, r: 196, a0: Math.PI * 0.22, a1: Math.PI * 0.78, w: 24, c: PAL.red, a: 1 });
-  ops.push({ kind: "disc", cx: 450, cy: 756, r: 26, c: PAL.goldTag, a: 1 });
-  ops.push({ kind: "disc", cx: 428, cy: 756, r: 12, c: PAL.goldTag, a: 1 });
-  ops.push({ kind: "disc", cx: 472, cy: 756, r: 12, c: PAL.goldTag, a: 1 });
-  ops.push({ kind: "disc", cx: 428, cy: 756, r: 6, c: PAL.redDark, a: 1 });
-  ops.push({ kind: "disc", cx: 472, cy: 756, r: 6, c: PAL.redDark, a: 1 });
-
-  // A little butterfly friend by the right ear.
-  ops.push({ kind: "ellipse", cx: 700, cy: 178, rx: 24, ry: 19, c: PAL.pink, a: 1 });
-  ops.push({ kind: "ellipse", cx: 738, cy: 170, rx: 24, ry: 19, c: PAL.pinkSoft, a: 1 });
-  ops.push({ kind: "ellipse", cx: 704, cy: 204, rx: 13, ry: 11, c: PAL.pinkSoft, a: 1 });
-  ops.push({ kind: "ellipse", cx: 732, cy: 198, rx: 13, ry: 11, c: PAL.pink, a: 1 });
-  ops.push({ kind: "line", x1: 719, y1: 172, x2: 719, y2: 206, w: 5, c: PAL.brown, a: 1 });
-  ops.push({ kind: "line", x1: 717, y1: 174, x2: 708, y2: 162, w: 3, c: PAL.brown, a: 1 });
-  ops.push({ kind: "line", x1: 721, y1: 174, x2: 730, y2: 162, w: 3, c: PAL.brown, a: 1 });
+  // A proper little lilac butterfly friend by the right ear.
+  ops.push(...butterflyOps(716, 186, 26));
 
   return ops;
 }
@@ -476,7 +555,7 @@ raster.fillVertical(PAL.skyTop, PAL.skyBot);
 const glow: Op[] = [];
 for (let i = 0; i < 24; i++) {
   const r = 430 - i * 16;
-  glow.push({ kind: "disc", cx: 450, cy: 420, r, c: [255, 250, 230], a: 0.028 });
+  glow.push({ kind: "disc", cx: 450, cy: 400, r, c: [255, 250, 230], a: 0.028 });
 }
 raster.run(glow);
 raster.run(buildScene());
